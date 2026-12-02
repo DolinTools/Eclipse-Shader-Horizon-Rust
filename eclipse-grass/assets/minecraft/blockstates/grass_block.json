@@ -1,0 +1,15 @@
+{
+  "variants": {
+    "snowy=false": [
+      {"model": "minecraft:block/grass_block"},
+      {"model": "minecraft:block/grass_block", "y": 90},
+      {"model": "minecraft:block/grass_block", "y": 180},
+      {"model": "minecraft:block/grass_block", "y": 270},
+      {"model": "eclipse:block/grass_tuft", "weight": 2},
+      {"model": "eclipse:block/grass_tuft", "y": 90, "weight": 2},
+      {"model": "eclipse:block/grass_tuft", "y": 180, "weight": 2},
+      {"model": "eclipse:block/grass_tuft", "y": 270, "weight": 2}
+    ],
+    "snowy=true": {"model": "minecraft:block/grass_block_snow"}
+  }
+}

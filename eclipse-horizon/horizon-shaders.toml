@@ -1,0 +1,640 @@
+schema = 1
+id = "eclipse_horizon"
+name = "Eclipse Shader for Horizon (Rust)"
+version = "0.5.0"
+api = "0.2"
+description = "Native Horizon port of Merlin1809's Eclipse. Layered clouds, solar eclipses, volumetric lighting, refractive water and glass, persistent waves, and camera effects."
+authors = ["Merlin1809", "X0nk", "Chocapic13"]
+shared = ["common.wgsl", "atmosphere.wgsl", "cloud_grid.wgsl"]
+
+[sky]
+file = "sky.wgsl"
+name = "Sky and eclipse"
+clouds = false
+sun = false
+moon = false
+stars = false
+reads = ["cloud_view", "lightning_state"]
+
+[frame]
+blend = "linear"
+fog = "pack"
+
+[material]
+file = "material.wgsl"
+files = ["lighting.wgsl", "water.wgsl"]
+name = "Terrain and water"
+reads = ["wave_state", "lightning_state", "cloud_view"]
+
+[vertex]
+file = "vertex.wgsl"
+name = "Wind and vegetation"
+
+[entity]
+file = "entity.wgsl"
+files = ["lighting.wgsl"]
+name = "Entities"
+reads = ["lightning_state"]
+
+[weather]
+file = "weather.wgsl"
+name = "Rain and snow"
+
+[shadow]
+option = "soft_shadows"
+resolution = 1536
+distance = 96.0
+resolution_option = "shadow_detail"
+distance_option = "shadow_range"
+
+[reflection]
+option = "water_mirror"
+
+[kept]
+reach = 24
+
+[[resource]]
+name = "wave_state"
+format = "rgba16float"
+size = [128, 128]
+keep = "world"
+
+[[resource]]
+name = "cloud_view"
+format = "rgba16float"
+size = [640, 360]
+keep = "view"
+
+[[resource]]
+name = "cloud_distance"
+format = "rgba16float"
+size = [640, 360]
+keep = "view"
+
+[[resource]]
+name = "cloud_foreground"
+format = "rgba16float"
+size = [640, 360]
+keep = "view"
+
+[[resource]]
+name = "indirect_view"
+format = "rgba16float"
+scale = 0.5
+keep = "view"
+
+[[resource]]
+name = "exposure_state"
+format = "rgba16float"
+size = [1, 1]
+keep = "view"
+
+[[resource]]
+name = "lightning_state"
+format = "rgba16float"
+size = [1, 1]
+keep = "view"
+
+[[before_world]]
+file = "compute/water.wgsl"
+name = "Wave simulation"
+dispatch = [128, 128, 1]
+workgroup = [8, 8, 1]
+reads = ["wave_state_previous"]
+writes = ["wave_state"]
+
+[[before_world]]
+file = "compute/lightning.wgsl"
+name = "Lightning detection"
+dispatch = [1, 1, 1]
+workgroup = [1, 1, 1]
+reads = ["lightning_state_previous"]
+writes = ["lightning_state"]
+
+[[before_world]]
+file = "compute/clouds.wgsl"
+name = "Cloud volumes"
+dispatch = [640, 360, 1]
+workgroup = [8, 8, 1]
+reads = ["lightning_state"]
+writes = ["cloud_view", "cloud_distance", "cloud_foreground"]
+
+[[post]]
+file = "post/exposure.wgsl"
+name = "Eye adaptation"
+compute = true
+dispatch = [8, 8, 1]
+workgroup = [8, 8, 1]
+reads = ["exposure_state_previous"]
+writes = ["exposure_state"]
+
+[[post]]
+file = "post/indirect.wgsl"
+name = "Occlusion and indirect light"
+output = "indirect_view"
+reads = ["indirect_view_previous"]
+
+[[post]]
+file = "post/shafts.wgsl"
+files = ["post/end_volume.wgsl", "post/nether_volume.wgsl"]
+name = "Volumetric light and fog"
+output = "shafts_quarter"
+scale = 0.25
+reads = ["lightning_state"]
+
+[[post]]
+file = "post/bloom.wgsl"
+name = "Bloom highlights"
+output = "bloom_quarter"
+scale = 0.25
+
+[[post]]
+file = "post/bloom_blur.wgsl"
+name = "Bloom blur"
+output = "bloom_soft"
+scale = 0.25
+
+[[post]]
+file = "post/water_light.wgsl"
+files = ["post/underwater.wgsl"]
+name = "Underwater lighting"
+output = "water_light_quarter"
+scale = 0.25
+
+[[post]]
+file = "post/composite.wgsl"
+files = ["post/underwater.wgsl", "post/water_composite.wgsl", "cloud_occlusion.wgsl"]
+name = "Compositing"
+output = "lit_frame"
+reads = ["exposure_state", "indirect_view", "cloud_foreground", "cloud_distance"]
+
+[[post]]
+file = "post/optics.wgsl"
+name = "Camera optics and antialiasing"
+reads = ["exposure_state"]
+
+[tonemap]
+file = "tonemap.wgsl"
+name = "AgX Eclipse"
+
+[[textures]]
+id = "lunar_albedo"
+file = "textures/moon.png"
+wrap = "repeat"
+
+[[textures]]
+id = "lunar_normal"
+file = "textures/moon-normal.png"
+wrap = "repeat"
+
+[[textures]]
+id = "solar_corona"
+file = "textures/corona.png"
+wrap = "clamp"
+
+[[textures]]
+id = "cloud_noise"
+file = "textures/noises.png"
+wrap = "repeat"
+
+[[materials]]
+id = 1
+sprites = ["block/*_leaves", "block/vine"]
+
+[[materials]]
+id = 2
+sprites = ["block/short_grass", "block/short_dry_grass", "block/tall_dry_grass", "block/fern", "block/dead_bush", "block/*_sapling", "block/dandelion", "block/poppy", "block/*_tulip", "block/cornflower", "block/wheat_stage*", "block/carrots_stage*", "block/potatoes_stage*", "block/beetroots_stage*"]
+
+[[materials]]
+id = 3
+sprites = ["block/tall_grass_bottom", "block/large_fern_bottom", "block/sunflower_bottom", "block/lilac_bottom", "block/rose_bush_bottom", "block/peony_bottom"]
+
+[[materials]]
+id = 4
+sprites = ["block/tall_grass_top", "block/large_fern_top", "block/sunflower_top", "block/sunflower_front", "block/sunflower_back", "block/lilac_top", "block/rose_bush_top", "block/peony_top"]
+
+[[materials]]
+id = 5
+sprites = ["block/*_ore"]
+
+[[materials]]
+id = 6
+sprites = ["block/eclipse_grass_blades"]
+
+[[tags]]
+id = "water_glass"
+sprites = ["block/glass", "block/glass_pane_top", "block/*_stained_glass", "block/*_stained_glass_pane_top", "block/tinted_glass", "block/ice", "block/frosted_ice_*"]
+
+[[lights]]
+color = [0.30, 0.76, 1.0]
+blocks = ["soul_*"]
+
+[[lights]]
+color = [1.0, 0.30, 0.10]
+blocks = ["lava", "fire", "magma_block"]
+
+[[lights]]
+color = [0.62, 0.89, 1.0]
+blocks = ["sea_lantern", "beacon", "conduit"]
+
+[[lights]]
+color = [0.68, 0.32, 1.0]
+blocks = ["nether_portal", "crying_obsidian", "respawn_anchor"]
+
+[[options]]
+id = "eclipse_mode"
+name = "Solar eclipse"
+description = "The automatic orbit allows eclipses at new moon. The previews align the Moon and Sun during the day."
+type = "choice"
+values = ["Automatic", "Total preview", "Partial preview"]
+default = "Automatic"
+
+[[options]]
+id = "clouds_on"
+name = "Volumetric clouds"
+type = "bool"
+default = true
+
+[[options]]
+id = "cloud_quality"
+name = "Cloud quality"
+type = "choice"
+values = ["Low", "Balanced", "High"]
+default = "Balanced"
+
+[[options]]
+id = "aurora_on"
+name = "Aurora borealis"
+type = "bool"
+default = true
+
+[[options]]
+id = "rainbow_on"
+name = "Rainbow"
+type = "bool"
+default = true
+
+[[options]]
+id = "soft_shadows"
+name = "Soft shadows"
+type = "bool"
+default = true
+
+[[options]]
+id = "shadow_detail"
+name = "Shadow resolution"
+type = "choice"
+values = ["1024", "1536", "2048", "2560", "3172"]
+default = "1536"
+
+[[options]]
+id = "shadow_range"
+name = "Shadow distance (blocks)"
+type = "choice"
+values = ["64", "96", "128", "160", "144"]
+default = "96"
+
+[[options]]
+id = "color_shadows"
+name = "Colored glass shadows"
+type = "bool"
+default = true
+
+[[options]]
+id = "water_mirror"
+name = "Water reflections"
+type = "bool"
+default = true
+
+[[options]]
+id = "water_wave_strength"
+name = "Water wave strength"
+type = "float"
+min = 0.0
+max = 2.0
+step = 0.1
+default = 1.0
+
+[[options]]
+id = "water_simulation"
+name = "Interactive water simulation"
+description = "Swimming generates waves that spread and fade over time."
+type = "bool"
+default = true
+resets = "world"
+
+[[options]]
+id = "water_caustics"
+name = "Water caustics"
+type = "bool"
+default = true
+
+[[options]]
+id = "water_dispersion"
+name = "Refraction dispersion"
+type = "float"
+min = 0.0
+max = 2.0
+step = 0.1
+default = 1.0
+
+[[options]]
+id = "water_smudge"
+name = "Water and glass smoothing"
+type = "float"
+min = 0.0
+max = 1.0
+step = 0.1
+default = 0.0
+
+[[options]]
+id = "water_large_waves"
+name = "Large waves on water geometry"
+type = "bool"
+default = false
+
+[[options]]
+id = "wind_on"
+name = "Waving vegetation"
+type = "bool"
+default = true
+
+[[options]]
+id = "snow_overlay"
+name = "Snow cover"
+type = "bool"
+default = true
+
+[[options]]
+id = "glowing_ores"
+name = "Emissive ores"
+type = "bool"
+default = true
+
+[[options]]
+id = "shafts_strength"
+name = "Light shafts"
+type = "float"
+min = 0.0
+max = 2.0
+step = 0.1
+default = 0.65
+
+[[options]]
+id = "bloom_strength"
+name = "Bloom"
+type = "float"
+min = 0.0
+max = 1.5
+step = 0.05
+default = 0.30
+
+[[options]]
+id = "exposure"
+name = "Exposure"
+type = "float"
+min = 0.5
+max = 2.0
+step = 0.05
+default = 1.0
+
+[[options]]
+id = "ambient_strength"
+name = "Ambient occlusion"
+type = "float"
+min = 0.0
+max = 1.6
+step = 0.02
+default = 0.82
+resets = "view"
+
+[[options]]
+id = "ambient_detail"
+name = "Occlusion and indirect lighting samples"
+type = "choice"
+values = ["Low", "Balanced", "High"]
+default = "Balanced"
+resets = "view"
+
+[[options]]
+id = "bounce_strength"
+name = "Screen-space indirect lighting"
+type = "float"
+min = 0.0
+max = 0.6
+step = 0.02
+default = 0.24
+resets = "view"
+
+[[options]]
+id = "screen_contact"
+name = "Contact shadows"
+type = "bool"
+default = true
+resets = "view"
+
+[[options]]
+id = "eye_adaptation"
+name = "Auto exposure"
+type = "bool"
+default = true
+resets = "view"
+
+[[options]]
+id = "purkinje_strength"
+name = "Night color adaptation (Purkinje)"
+type = "float"
+min = 0.0
+max = 1.0
+step = 0.02
+default = 0.58
+
+[[options]]
+id = "spatial_aa"
+name = "Spatial antialiasing"
+type = "bool"
+default = true
+
+[[options]]
+id = "sharpen_amount"
+name = "Adaptive sharpening"
+type = "float"
+min = 0.0
+max = 1.0
+step = 0.02
+default = 0.34
+
+[[options]]
+id = "aperture"
+name = "Depth of field"
+type = "float"
+min = 0.0
+max = 3.0
+step = 0.1
+default = 0.0
+
+[[options]]
+id = "focus_distance"
+name = "Focus distance (blocks)"
+description = "Set to zero to focus automatically at the center of the screen."
+type = "float"
+min = 0.0
+max = 80.0
+step = 0.5
+default = 0.0
+
+[[options]]
+id = "bokeh_wide"
+name = "Bokeh width"
+type = "float"
+min = 0.3
+max = 1.6
+step = 0.1
+default = 1.0
+
+[[options]]
+id = "shutter_amount"
+name = "Camera motion blur"
+type = "float"
+min = 0.0
+max = 1.5
+step = 0.1
+default = 0.0
+
+[[options]]
+id = "chromatic_amount"
+name = "Chromatic aberration"
+type = "float"
+min = 0.0
+max = 2.0
+step = 0.1
+default = 0.0
+
+[[options]]
+id = "nether_heat"
+name = "Lava heat distortion"
+type = "bool"
+default = true
+
+[[options]]
+id = "wet_lens"
+name = "Water droplets on the lens"
+type = "bool"
+default = true
+
+[[options]]
+id = "iris_fisheye"
+name = "Fisheye lens"
+description = "Matches the optional fisheye effect in the original Eclipse shader."
+type = "bool"
+default = false
+
+[[options]]
+id = "dust_storms"
+name = "Sandstorms"
+type = "bool"
+default = true
+
+[[options]]
+id = "snow_storms"
+name = "Blizzards"
+type = "bool"
+default = true
+
+[[options]]
+id = "camera_torch"
+name = "Camera flashlight"
+description = "Shines a beam in the direction you are looking."
+type = "bool"
+default = false
+resets = "view"
+
+[[options]]
+id = "torch_reach"
+name = "Flashlight range (blocks)"
+type = "float"
+min = 8.0
+max = 48.0
+step = 2.0
+default = 32.0
+
+[[options]]
+id = "film_grain"
+name = "Film grain"
+type = "float"
+min = 0.0
+max = 1.5
+step = 0.05
+default = 0.0
+
+[[options]]
+id = "lens_vignette"
+name = "Vignette"
+type = "float"
+min = 0.0
+max = 1.0
+step = 0.05
+default = 0.0
+
+[[options]]
+id = "color_saturation"
+name = "Saturation"
+type = "float"
+min = 0.0
+max = 1.8
+step = 0.05
+default = 1.0
+
+[[options]]
+id = "highlight_crosstalk"
+name = "Highlight color crosstalk"
+type = "float"
+min = -1.0
+max = 1.0
+step = 0.05
+default = 0.0
+
+[[options]]
+id = "white_temperature"
+name = "White balance"
+description = "Color temperature in kelvin. Eclipse defaults to 6500 K."
+type = "choice"
+values = ["4200", "5000", "5700", "6500", "7200", "8000", "10000"]
+default = "6500"
+
+[[options]]
+id = "tone_curve"
+name = "Tone mapping curve"
+type = "choice"
+values = ["AgX Eclipse", "AgX minimal", "AgX full", "Hejl 2015", "Xonk", "Uchimura", "Hable", "Modified Reinhard", "Extended Reinhard", "Reinhard", "Lottes", "ACES Film", "Reinhard-Jodie", "Linear"]
+default = "AgX Eclipse"
+
+[[pages]]
+id = "main"
+name = "Eclipse Shader for Horizon (Rust)"
+items = ["page:sky_look", "page:world_look", "page:camera_look", "page:grade_look"]
+
+[[pages]]
+id = "sky_look"
+name = "Sky and weather"
+items = ["eclipse_mode", "clouds_on", "cloud_quality", "aurora_on", "rainbow_on", "snow_overlay", "dust_storms", "snow_storms"]
+
+[[pages]]
+id = "world_look"
+name = "World and lighting"
+items = ["soft_shadows", "shadow_detail", "shadow_range", "color_shadows", "page:water_look", "wind_on", "glowing_ores", "shafts_strength", "ambient_strength", "ambient_detail", "bounce_strength", "screen_contact", "nether_heat"]
+
+[[pages]]
+id = "water_look"
+name = "Water and glass"
+items = ["water_mirror", "water_wave_strength", "water_simulation", "water_caustics", "water_dispersion", "water_smudge", "water_large_waves"]
+
+[[pages]]
+id = "camera_look"
+name = "Camera and lens"
+items = ["spatial_aa", "sharpen_amount", "aperture", "focus_distance", "bokeh_wide", "shutter_amount", "chromatic_amount", "wet_lens", "iris_fisheye", "film_grain", "lens_vignette", "camera_torch", "torch_reach"]
+
+[[pages]]
+id = "grade_look"
+name = "Exposure and color"
+items = ["eye_adaptation", "exposure", "bloom_strength", "purkinje_strength", "color_saturation", "highlight_crosstalk", "white_temperature", "tone_curve"]

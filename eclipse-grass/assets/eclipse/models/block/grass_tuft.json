@@ -1,0 +1,46 @@
+{
+  "parent": "minecraft:block/grass_block",
+  "textures": {
+    "tuft": "minecraft:block/eclipse_grass_blades"
+  },
+  "elements": [
+    {
+      "from": [0, 0, 0], "to": [16, 16, 16],
+      "faces": {
+        "down": {"texture": "#bottom", "cullface": "down"},
+        "up": {"texture": "#top", "cullface": "up", "tintindex": 0},
+        "north": {"texture": "#side", "cullface": "north"},
+        "south": {"texture": "#side", "cullface": "south"},
+        "west": {"texture": "#side", "cullface": "west"},
+        "east": {"texture": "#side", "cullface": "east"}
+      }
+    },
+    {
+      "from": [0, 0, 0], "to": [16, 16, 16],
+      "faces": {
+        "north": {"texture": "#overlay", "cullface": "north", "tintindex": 0},
+        "south": {"texture": "#overlay", "cullface": "south", "tintindex": 0},
+        "west": {"texture": "#overlay", "cullface": "west", "tintindex": 0},
+        "east": {"texture": "#overlay", "cullface": "east", "tintindex": 0}
+      }
+    },
+    {
+      "from": [1.4, 16, 8], "to": [14.3, 23.2, 8],
+      "rotation": {"origin": [8, 16, 8], "axis": "y", "angle": 22.5},
+      "shade": false,
+      "faces": {
+        "north": {"uv": [0, 0, 16, 16], "texture": "#tuft", "cullface": "up", "tintindex": 0},
+        "south": {"uv": [0, 0, 16, 16], "texture": "#tuft", "cullface": "up", "tintindex": 0}
+      }
+    },
+    {
+      "from": [8, 16, 1.8], "to": [8, 22.0, 14.6],
+      "rotation": {"origin": [8, 16, 8], "axis": "y", "angle": 22.5},
+      "shade": false,
+      "faces": {
+        "west": {"uv": [0, 0, 16, 16], "texture": "#tuft", "cullface": "up", "tintindex": 0},
+        "east": {"uv": [0, 0, 16, 16], "texture": "#tuft", "cullface": "up", "tintindex": 0}
+      }
+    }
+  ]
+}
