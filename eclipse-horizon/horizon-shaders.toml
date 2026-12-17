@@ -1,20 +1,21 @@
 schema = 1
 id = "eclipse_horizon"
 name = "Eclipse Shader for Horizon (Rust)"
-version = "0.5.0"
+version = "0.6.0"
 api = "0.2"
 description = "Native Horizon port of Merlin1809's Eclipse. Layered clouds, solar eclipses, volumetric lighting, refractive water and glass, persistent waves, and camera effects."
 authors = ["Merlin1809", "X0nk", "Chocapic13"]
-shared = ["common.wgsl", "atmosphere.wgsl", "cloud_grid.wgsl"]
+shared = ["common.wgsl", "atmosphere.wgsl", "cloud_grid.wgsl", "water_noise.wgsl"]
 
 [sky]
 file = "sky.wgsl"
+files = ["sky_lookup.wgsl"]
 name = "Sky and eclipse"
 clouds = false
 sun = false
 moon = false
 stars = false
-reads = ["cloud_view", "lightning_state"]
+reads = ["cloud_view", "lightning_state", "sky_radiance"]
 
 [frame]
 blend = "linear"
@@ -22,9 +23,9 @@ fog = "pack"
 
 [material]
 file = "material.wgsl"
-files = ["lighting.wgsl", "water.wgsl"]
+files = ["sky_lookup.wgsl", "lighting.wgsl", "water.wgsl"]
 name = "Terrain and water"
-reads = ["wave_state", "lightning_state", "cloud_view"]
+reads = ["wave_state", "lightning_state", "cloud_view", "sky_radiance", "stable_scene_previous"]
 
 [vertex]
 file = "vertex.wgsl"
@@ -32,9 +33,9 @@ name = "Wind and vegetation"
 
 [entity]
 file = "entity.wgsl"
-files = ["lighting.wgsl"]
+files = ["sky_lookup.wgsl", "lighting.wgsl"]
 name = "Entities"
-reads = ["lightning_state"]
+reads = ["lightning_state", "sky_radiance"]
 
 [weather]
 file = "weather.wgsl"
@@ -56,25 +57,19 @@ reach = 24
 [[resource]]
 name = "wave_state"
 format = "rgba16float"
-size = [128, 128]
+size = [256, 256]
 keep = "world"
 
 [[resource]]
 name = "cloud_view"
 format = "rgba16float"
-size = [640, 360]
+size = [960, 588]
 keep = "view"
 
 [[resource]]
-name = "cloud_distance"
+name = "cloud_layers"
 format = "rgba16float"
-size = [640, 360]
-keep = "view"
-
-[[resource]]
-name = "cloud_foreground"
-format = "rgba16float"
-size = [640, 360]
+size = [1920, 540]
 keep = "view"
 
 [[resource]]
@@ -84,49 +79,62 @@ scale = 0.5
 keep = "view"
 
 [[resource]]
-name = "exposure_state"
+name = "stable_scene"
 format = "rgba16float"
-size = [1, 1]
+scale = 1.0
+keep = "view"
+
+[[resource]]
+name = "shafts_quarter"
+format = "rgba16float"
+scale = 0.25
 keep = "view"
 
 [[resource]]
 name = "lightning_state"
 format = "rgba16float"
-size = [1, 1]
+size = [6, 1]
+keep = "view"
+
+[[resource]]
+name = "sky_radiance"
+format = "rgba16float"
+size = [257, 129]
 keep = "view"
 
 [[before_world]]
 file = "compute/water.wgsl"
 name = "Wave simulation"
-dispatch = [128, 128, 1]
+dispatch = [256, 256, 1]
 workgroup = [8, 8, 1]
 reads = ["wave_state_previous"]
 writes = ["wave_state"]
 
 [[before_world]]
+file = "compute/atmosphere.wgsl"
+name = "Atmospheric scattering"
+dispatch = [257, 129, 1]
+workgroup = [8, 8, 1]
+reads = ["lightning_state_previous"]
+writes = ["sky_radiance"]
+
+[[before_world]]
 file = "compute/lightning.wgsl"
-name = "Lightning detection"
+files = ["volume_noise.wgsl", "sky_lookup.wgsl"]
+name = "Skylight and lightning"
 dispatch = [1, 1, 1]
 workgroup = [1, 1, 1]
-reads = ["lightning_state_previous"]
+reads = ["lightning_state_previous", "sky_radiance", "cloud_view_previous"]
 writes = ["lightning_state"]
 
 [[before_world]]
 file = "compute/clouds.wgsl"
+files = ["sky_lookup.wgsl", "overworld_volume.wgsl"]
 name = "Cloud volumes"
-dispatch = [640, 360, 1]
+dispatch = [960, 588, 1]
 workgroup = [8, 8, 1]
-reads = ["lightning_state"]
-writes = ["cloud_view", "cloud_distance", "cloud_foreground"]
-
-[[post]]
-file = "post/exposure.wgsl"
-name = "Eye adaptation"
-compute = true
-dispatch = [8, 8, 1]
-workgroup = [8, 8, 1]
-reads = ["exposure_state_previous"]
-writes = ["exposure_state"]
+reads = ["lightning_state", "cloud_view_previous", "cloud_layers_previous", "sky_radiance"]
+writes = ["cloud_view", "cloud_layers"]
 
 [[post]]
 file = "post/indirect.wgsl"
@@ -136,27 +144,15 @@ reads = ["indirect_view_previous"]
 
 [[post]]
 file = "post/shafts.wgsl"
-files = ["post/end_volume.wgsl", "post/nether_volume.wgsl"]
+files = ["volume_noise.wgsl", "sky_lookup.wgsl", "overworld_volume.wgsl", "post/end_volume.wgsl", "post/nether_volume.wgsl"]
 name = "Volumetric light and fog"
 output = "shafts_quarter"
-scale = 0.25
-reads = ["lightning_state"]
-
-[[post]]
-file = "post/bloom.wgsl"
-name = "Bloom highlights"
-output = "bloom_quarter"
-scale = 0.25
-
-[[post]]
-file = "post/bloom_blur.wgsl"
-name = "Bloom blur"
-output = "bloom_soft"
-scale = 0.25
+reads = ["lightning_state", "sky_radiance", "cloud_layers"]
 
 [[post]]
 file = "post/water_light.wgsl"
 files = ["post/underwater.wgsl"]
+reads = ["lightning_state", "wave_state"]
 name = "Underwater lighting"
 output = "water_light_quarter"
 scale = 0.25
@@ -165,13 +161,47 @@ scale = 0.25
 file = "post/composite.wgsl"
 files = ["post/underwater.wgsl", "post/water_composite.wgsl", "cloud_occlusion.wgsl"]
 name = "Compositing"
+output = "linear_scene"
+reads = ["indirect_view", "cloud_layers", "wave_state", "shafts_quarter"]
+
+[[post]]
+file = "post/temporal.wgsl"
+name = "Temporal resolve"
+output = "stable_scene"
+reads = ["stable_scene_previous"]
+
+[[post]]
+file = "post/bloom.wgsl"
+files = ["post/bloom_downsample.wgsl"]
+name = "Bloom prefilter"
+output = "bloom_quarter"
+scale = 0.25
+reads = ["stable_scene"]
+
+[[post]]
+file = "post/bloom_blur.wgsl"
+files = ["post/bloom_tiles.wgsl", "post/exposure.wgsl"]
+name = "Bloom horizontal"
+output = "bloom_horizontal"
+scale = 0.25
+
+[[post]]
+file = "post/bloom_vertical.wgsl"
+files = ["post/bloom_tiles.wgsl"]
+name = "Bloom vertical"
+output = "bloom_soft"
+scale = 0.25
+
+[[post]]
+file = "post/develop.wgsl"
+files = ["post/bloom_tiles.wgsl", "post/underwater.wgsl"]
+name = "Light scatter and night vision"
 output = "lit_frame"
-reads = ["exposure_state", "indirect_view", "cloud_foreground", "cloud_distance"]
+reads = ["stable_scene", "shafts_quarter", "wave_state"]
 
 [[post]]
 file = "post/optics.wgsl"
 name = "Camera optics and antialiasing"
-reads = ["exposure_state"]
 
 [tonemap]
 file = "tonemap.wgsl"
@@ -197,21 +227,36 @@ id = "cloud_noise"
 file = "textures/noises.png"
 wrap = "repeat"
 
+[[textures]]
+id = "snow_a"
+file = "textures/snowA.png"
+wrap = "repeat"
+
+[[textures]]
+id = "snow_n"
+file = "textures/snowN.png"
+wrap = "repeat"
+
+[[textures]]
+id = "snow_r"
+file = "textures/snowR.png"
+wrap = "repeat"
+
 [[materials]]
 id = 1
 sprites = ["block/*_leaves", "block/vine"]
 
 [[materials]]
 id = 2
-sprites = ["block/short_grass", "block/short_dry_grass", "block/tall_dry_grass", "block/fern", "block/dead_bush", "block/*_sapling", "block/dandelion", "block/poppy", "block/*_tulip", "block/cornflower", "block/wheat_stage*", "block/carrots_stage*", "block/potatoes_stage*", "block/beetroots_stage*"]
+sprites = ["block/short_grass", "block/short_dry_grass", "block/tall_dry_grass", "block/fern", "block/dead_bush", "block/*_sapling", "block/dandelion", "block/poppy", "block/*_tulip", "block/cornflower", "block/blue_orchid", "block/allium", "block/azure_bluet", "block/oxeye_daisy", "block/lily_of_the_valley", "block/wither_rose", "block/torchflower", "block/*_eyeblossom", "block/wheat_stage*", "block/carrots_stage*", "block/potatoes_stage*", "block/beetroots_stage*", "block/seagrass", "block/kelp", "block/kelp_plant"]
 
 [[materials]]
 id = 3
-sprites = ["block/tall_grass_bottom", "block/large_fern_bottom", "block/sunflower_bottom", "block/lilac_bottom", "block/rose_bush_bottom", "block/peony_bottom"]
+sprites = ["block/tall_grass_bottom", "block/large_fern_bottom", "block/sunflower_bottom", "block/lilac_bottom", "block/rose_bush_bottom", "block/peony_bottom", "block/tall_seagrass_bottom"]
 
 [[materials]]
 id = 4
-sprites = ["block/tall_grass_top", "block/large_fern_top", "block/sunflower_top", "block/sunflower_front", "block/sunflower_back", "block/lilac_top", "block/rose_bush_top", "block/peony_top"]
+sprites = ["block/tall_grass_top", "block/large_fern_top", "block/sunflower_top", "block/sunflower_front", "block/sunflower_back", "block/lilac_top", "block/rose_bush_top", "block/peony_top", "block/tall_seagrass_top"]
 
 [[materials]]
 id = 5
@@ -221,12 +266,28 @@ sprites = ["block/*_ore"]
 id = 6
 sprites = ["block/eclipse_grass_blades"]
 
+[[materials]]
+id = 7
+sprites = ["block/grass_block_top"]
+
+[[materials]]
+id = 8
+sprites = ["block/cactus_*", "block/*_carpet", "block/snow", "block/bamboo_stalk", "block/*_amethyst_bud", "block/amethyst_cluster"]
+
+[[materials]]
+id = 9
+sprites = ["block/*_vines", "block/*_vines_plant"]
+
+[[materials]]
+id = 10
+sprites = ["block/soul_fire_*", "block/soul_campfire_fire", "block/soul_campfire_log_lit"]
+
 [[tags]]
 id = "water_glass"
 sprites = ["block/glass", "block/glass_pane_top", "block/*_stained_glass", "block/*_stained_glass_pane_top", "block/tinted_glass", "block/ice", "block/frosted_ice_*"]
 
 [[lights]]
-color = [0.30, 0.76, 1.0]
+color = [0.351, 0.793, 1.0]
 blocks = ["soul_*"]
 
 [[lights]]
@@ -248,12 +309,22 @@ description = "The automatic orbit allows eclipses at new moon. The previews ali
 type = "choice"
 values = ["Automatic", "Total preview", "Partial preview"]
 default = "Automatic"
+resets = "view"
+
+[[options]]
+id = "iris_sun_path"
+name = "Eclipse sun path"
+description = "Tilt the Sun by 35 degrees as in Eclipse. Turn off to align it with Horizon's fixed shadow map."
+type = "bool"
+default = true
+resets = "view"
 
 [[options]]
 id = "clouds_on"
 name = "Volumetric clouds"
 type = "bool"
 default = true
+resets = "view"
 
 [[options]]
 id = "cloud_quality"
@@ -261,6 +332,7 @@ name = "Cloud quality"
 type = "choice"
 values = ["Low", "Balanced", "High"]
 default = "Balanced"
+resets = "view"
 
 [[options]]
 id = "aurora_on"
@@ -447,11 +519,17 @@ type = "float"
 min = 0.0
 max = 1.0
 step = 0.02
-default = 0.58
+default = 1.0
 
 [[options]]
 id = "spatial_aa"
 name = "Spatial antialiasing"
+type = "bool"
+default = true
+
+[[options]]
+id = "temporal_aa"
+name = "Temporal antialiasing"
 type = "bool"
 default = true
 
@@ -527,7 +605,7 @@ id = "iris_fisheye"
 name = "Fisheye lens"
 description = "Matches the optional fisheye effect in the original Eclipse shader."
 type = "bool"
-default = false
+default = true
 
 [[options]]
 id = "dust_storms"
@@ -617,7 +695,7 @@ items = ["page:sky_look", "page:world_look", "page:camera_look", "page:grade_loo
 [[pages]]
 id = "sky_look"
 name = "Sky and weather"
-items = ["eclipse_mode", "clouds_on", "cloud_quality", "aurora_on", "rainbow_on", "snow_overlay", "dust_storms", "snow_storms"]
+items = ["eclipse_mode", "iris_sun_path", "clouds_on", "cloud_quality", "aurora_on", "rainbow_on", "snow_overlay", "dust_storms", "snow_storms"]
 
 [[pages]]
 id = "world_look"
@@ -632,7 +710,7 @@ items = ["water_mirror", "water_wave_strength", "water_simulation", "water_caust
 [[pages]]
 id = "camera_look"
 name = "Camera and lens"
-items = ["spatial_aa", "sharpen_amount", "aperture", "focus_distance", "bokeh_wide", "shutter_amount", "chromatic_amount", "wet_lens", "iris_fisheye", "film_grain", "lens_vignette", "camera_torch", "torch_reach"]
+items = ["spatial_aa", "temporal_aa", "sharpen_amount", "aperture", "focus_distance", "bokeh_wide", "shutter_amount", "chromatic_amount", "wet_lens", "iris_fisheye", "film_grain", "lens_vignette", "camera_torch", "torch_reach"]
 
 [[pages]]
 id = "grade_look"

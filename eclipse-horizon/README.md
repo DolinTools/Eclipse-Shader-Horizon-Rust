@@ -1,21 +1,23 @@
 # Eclipse Shader for Horizon (Rust)
 
-Version 0.5.0 uses Horizon Shader API 0.2. Tested on Horizon Nightly `f1bb66f` for Minecraft 26.3.
+Native edition 0.6.0 uses WGSL and Horizon Shader API 0.2. Tested on Horizon Nightly `f1bb66f` for Minecraft 26.3.
 
 ## Install
 
-1. In Horizon, go to **Options → Video Settings → Shaders → Shader Packs → Open Pack Folder**.
-2. Copy `eclipse_horizon-0.5.0.hshader` into `shaderpacks`. The usual Windows path is `%APPDATA%\horizon\shaderpacks`. Keep the archive intact.
-3. Select **Eclipse Shader for Horizon (Rust)** in the shader-pack list.
+1. Open **Options → Video Settings → Shaders → Shader Packs → Open Pack Folder**.
+2. Copy `eclipse_horizon-0.6.0.hshader` intact into that folder. On Windows the default is `%APPDATA%\horizon\shaderpacks`. Keep one version of the native pack in that folder.
+3. Select **Eclipse Shader for Horizon (Rust)** and open its settings.
+4. To add grass tufts, put `eclipse-grass-0.3.0.zip` in `%APPDATA%\horizon\resourcepacks` and enable it in **Options → Resource Packs**.
 
-To add optional 3D grass, copy `eclipse-grass-0.3.0.zip` into Horizon's `resourcepacks` folder and enable **Eclipse Grass for Horizon** in **Options → Resource Packs**.
+## Settings
 
-## Using the pack
+- **Sky and weather** controls layered clouds, solar eclipses, aurora, snow and rainbows. Use **Solar eclipse → Total preview** or **Partial preview** during daylight. Automatic mode follows Horizon's lunar phases. The default Sun tilt follows Eclipse. Turn off **Eclipse sun path** to align with the client shadow direction.
+- **World and lighting** controls soft shadows, colored glass, indirect lighting, contact shadows and animated vegetation. **Water and glass** controls the reflection pass, refraction, interactive waves and caustics.
+- **Camera and lens** controls temporal and spatial antialiasing, sharpening, lens droplets, fisheye, depth of field and motion blur. Turn off **Fisheye lens** for a straight perspective.
+- **Exposure and color** controls exposure adaptation, white balance, bloom, tone mapping and saturation.
 
-- **Sky and weather** controls clouds, solar eclipses, aurora, and rainbows. Use **Solar eclipse → Total preview** or **Partial preview** to preview an eclipse during the day.
-- **World and lighting** controls shadows, occlusion, and vegetation. Its **Water and glass** page includes waves, reflections, caustics, and refraction.
-- **Camera and lens** controls the optional fisheye lens, depth of field, and motion blur. **Exposure and color** includes auto exposure, tone mapping, and color controls.
+The native edition uses its own sky lookup, temporal history, screen-space light transport and reflections. Shadows use Horizon's projection. Distant reflections, lightning, grass geometry and automatic eclipse dates can differ from Eclipse on Iris. For the original GLSL rendering pipeline on the same Horizon client, select the separate **Fidelity** ZIP and disable the optional grass resource pack.
 
-The Overworld uses layered lit clouds, colored shadows, refractive water, and persistent waves. The Nether has volumetric plumes and haze, and the End has a volumetric vortex, void fog, and distant flashes. The port uses the stock Horizon sun path and an independent spatial antialiasing pass. The Iris original uses its own projections and temporal passes.
+## Credits
 
-For building, credits, more details, and release downloads, see the [project repository](https://github.com/DolinTools/Eclipse-Shader-Horizon-Rust). See the included [LICENSE.md](LICENSE.md) for upstream and third-party notices.
+Eclipse by Merlin1809 builds on Bliss by X0nk and Chocapic13's Shaders. The moon textures come from NASA's Scientific Visualization Studio, the solar corona photo from Luc Viatour, and the noise and snow maps from Eclipse. See [upstream credits](https://github.com/Merlin1809/Eclipse-Shader/blob/ff4b14fac008cf7fc1d2adf89f1e5a7047d6c4c8/CREDITS.txt), the included [license notices](LICENSE.md) and the [project repository](https://github.com/DolinTools/Eclipse-Shader-Horizon-Rust) for source and build instructions.

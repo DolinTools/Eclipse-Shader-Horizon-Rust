@@ -1,9 +1,12 @@
-Eclipse Shader upstream notice
+# Eclipse Shader upstream notice
 
 © 2020 Chocapic13. All rights reserved.
 
-Original Eclipse Shader by Merlin1809, based on Bliss by X0nk and Chocapic13' Shaders.
-The upstream notice applies to material taken from the original shader. See README.md for texture credits.
+Original Eclipse Shader by Merlin1809, based on Bliss by X0nk and Chocapic13's Shaders.
+The upstream notice applies to material taken from Eclipse, including the adapted
+shader routines and textures. See [Eclipse's credits](https://github.com/Merlin1809/Eclipse-Shader/blob/ff4b14fac008cf7fc1d2adf89f1e5a7047d6c4c8/CREDITS.txt)
+and the accompanying README for provenance. The MIT terms below cover the
+identified third-party implementations.
 
 ## Minimal AgX implementation by iolite
 

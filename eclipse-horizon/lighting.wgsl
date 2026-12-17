@@ -1,152 +1,371 @@
 struct ShadowLight {
     strength: f32,
     transmission: vec3<f32>,
+    // Mean thickness seen by the blocker search, including the open taps.
+    thickness: f32,
+    // Water column height and fractional coverage at the receiver.
+    water: vec2<f32>,
 }
 
 fn shadow_texel(uv: vec2<f32>, side: f32) -> vec2<i32> {
     return clamp(vec2<i32>(uv * side), vec2<i32>(0), vec2<i32>(i32(side) - 1));
 }
 
-fn shadow_blocker(uv: vec2<f32>, depth: f32, side: f32) -> vec2<f32> {
-    let stored = textureLoad(shadow_map, shadow_texel(uv, side), 0);
-    let blocked = select(0.0, 1.0, stored < depth);
-    return vec2<f32>(stored * blocked, blocked);
+// Horizon renders depth from the unrotated sun. Directly sampling the column
+// over a vertical face at noon projects the pattern of every leaf above it
+// into vertical stripes. Follow the tilted light through that depth field,
+// then run the expensive penumbra filter just once at the selected column.
+fn shadow_receiver(position: vec3<f32>, bias: f32, source: vec3<f32>) -> vec4<f32> {
+    let start = (frame.shadow_view_proj * vec4<f32>(position, 1.0)).xyz;
+    let first = vec3<f32>(shadow_distort(start.xy) * vec2<f32>(0.5, -0.5) + 0.5, start.z - bias);
+    if !iris_sun_path || source.y <= 0.05 || dot(frame.light_direction, source) < 0.70 {
+        return vec4<f32>(first, 0.0);
+    }
+    let reach = smoothstep(0.05, 0.17, source.y)
+        * (1.0 - smoothstep(0.34, 0.47, max(abs(first.x - 0.5), abs(first.y - 0.5))));
+    if reach < 0.005 {
+        return vec4<f32>(first, 0.0);
+    }
+    let axis = (frame.shadow_view_proj * vec4<f32>(mix(frame.light_direction, source, reach), 0.0)).xyz;
+    let origin = vec3<f32>(start.xy, first.z);
+    let inv_slope = 1.0 / max(-axis.z, 0.00001);
+    // Sample one vertical block per step. A shallow sun may cast a tree's
+    // shadow across a river, so cap the oblique ray at roughly 30 blocks.
+    let stride = 1.0 / max(0.24, source.y);
+    let taps = select(5u, 7u, shadow_detail > 0u);
+    var sample = vec4<f32>(first, 0.0);
+    var fallback = vec4<f32>(first, -1.0);
+    let side_depth = 1.92 * smoothstep(0.28, 0.75, source.y);
+    var last_height = -1.0;
+    for (var i = 0u; i < taps; i++) {
+        let depth = textureLoad(shadow_map, shadow_texel(sample.xy, frame.shadow_resolution), 0);
+        let gap = sample.z - depth;
+        // Compare at the actual height of the possible blocker. The old
+        // column alone also sees leaves above the tilted light ray. Their
+        // cut-outs would project all the way down a vertical trunk.
+        if gap > 0.0 {
+            let height = (origin.z - depth) * inv_slope;
+            // A ray close to the crown's upper surface can intersect
+            // the side of a block. Stop before projecting it past the rim.
+            if sample.w > 0.0 && (height - sample.w) * source.y < side_depth {
+                return sample;
+            }
+            if abs(height - last_height) > 0.12 {
+                let t = max(0.0, height - 0.12);
+                let clip = origin + axis * t;
+                let uv = shadow_distort(clip.xy) * vec2<f32>(0.5, -0.5) + 0.5;
+                if max(abs(uv.x - 0.5), abs(uv.y - 0.5)) < 0.49 {
+                    let candidate = vec4<f32>(uv, clip.z, t);
+                    let lit = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, clip.z);
+                    if lit <= 0.70 {
+                        return candidate;
+                    }
+                    // A height field sees the top of a crown, whereas the
+                    // tilted ray can pass through its side. Check successive
+                    // slices below the top until one closes the opening.
+                    if shadow_detail > 0u && t < 12.0 * stride {
+                        let slices = select(2u, 3u, shadow_detail >= 2u);
+                        let slice = 1.92 * stride / f32(slices);
+                        for (var j = 1u; j <= slices; j++) {
+                            let lower_t = t - slice * f32(j);
+                            if lower_t <= 0.22 {
+                                break;
+                            }
+                            let lower = origin + axis * lower_t;
+                            let lower_uv = shadow_distort(lower.xy) * vec2<f32>(0.5, -0.5) + 0.5;
+                            if textureSampleCompareLevel(shadow_map, shadow_sampler, lower_uv, lower.z) <= 0.70 {
+                                return vec4<f32>(lower_uv, lower.z, lower_t);
+                            }
+                        }
+                    }
+                    // A confirmed opening at a reprojected height makes
+                    // a better filter centre than an arbitrary ray step.
+                    fallback = candidate;
+                }
+                last_height = height;
+            }
+        } else if fallback.w < 0.0 {
+            fallback = sample;
+        }
+        // At sunrise and sunset the same vertical interval is a longer
+        // trip along the ray. Preserve coverage without increasing taps.
+        let t = sample.w + (0.63 + 0.22 * f32(i)) * stride;
+        let clip = origin + axis * t;
+        let uv = shadow_distort(clip.xy) * vec2<f32>(0.5, -0.5) + 0.5;
+        sample = vec4<f32>(uv, clip.z, t);
+    }
+    return select(sample, fallback, fallback.w >= 0.0);
 }
 
-fn sun_shadow_filter(p: vec3<f32>, depth: f32, normal: vec3<f32>, side: f32) -> vec2<f32> {
-    let center = textureSampleCompareLevel(shadow_map, shadow_sampler, p.xy, depth);
-    let radius = 1.3 / side;
-    let axis = vec2<f32>(0.89, 0.46);
-    let perp = vec2<f32>(-0.46, 0.89);
-    let a = textureSampleCompareLevel(shadow_map, shadow_sampler, p.xy + axis * radius, depth);
-    let b = textureSampleCompareLevel(shadow_map, shadow_sampler, p.xy - axis * radius, depth);
-    let c = textureSampleCompareLevel(shadow_map, shadow_sampler, p.xy + perp * radius, depth);
-    let d = textureSampleCompareLevel(shadow_map, shadow_sampler, p.xy - perp * radius, depth);
-    let contact = (center * 2.0 + a + b + c + d) / 6.0;
+// The native shadow map has a radial warp. Its texels grow in world space
+// toward the edge, so a fixed texel radius would blur distant shadows twice.
+fn sun_shadow_filter(receiver: vec4<f32>, normal: vec3<f32>, depth_scale: f32,
+                     source: vec3<f32>) -> vec3<f32> {
+    let p = receiver.xyz;
+    let side = max(1.0, frame.shadow_resolution);
+    let radius = 2.0 * p.xy - 1.0;
+    let r = length(radius);
+    let stretch = 1.0 / max(0.08, 1.0 - r * frame.shadow_distortion);
+    let texel = frame.shadow_center_texel * stretch;
+    let ground_step = texel * sqrt(stretch);
 
-    // Keep the tight PCF result on contact edges. Other penumbras grow with the
-    // receiver's true distance from the blockers in the orthographic shadow map.
-    if contact < 0.015 || contact > 0.985 {
-        return vec2<f32>(contact, center);
+    // Receiver-plane bias. A tap on the same sloping face should see the
+    // same receiver, not count its raised edge as a nearby occluder.
+    let clip_normal = (frame.shadow_view_proj * vec4<f32>(normal, 0.0)).xy;
+    let planar = clip_normal * vec2<f32>(1.0, -1.0) * frame.shadow_distance;
+    let gradient = planar + radius * (dot(radius, planar) * frame.shadow_distortion * stretch / max(0.0001, r));
+    let facing = dot(normal, frame.light_direction);
+    let slope = gradient * (texel * depth_scale * facing / max(0.018, facing * facing));
+    let center = textureSampleCompareLevel(shadow_map, shadow_sampler, p.xy, p.z);
+
+    // Four blocker probes as in Eclipse's variable-penumbra pass. The second
+    // pair extends outside the narrow contact filter, even in full shadow.
+    let probe_axis = array<vec2<f32>, 4>(
+        vec2<f32>(0.89, 0.46), vec2<f32>(-0.46, 0.89),
+        vec2<f32>(-0.89, -0.46), vec2<f32>(0.46, -0.89));
+    var path = 0.0;
+    var blockers = 0.0;
+    let search = clamp(0.17 / ground_step, 1.12, 3.8);
+    for (var i = 0u; i < 4u; i += 1u) {
+        let step = probe_axis[i] * search;
+        let sample_depth = textureLoad(shadow_map, shadow_texel(p.xy + step / side, side), 0);
+        let gap = max(0.0, p.z + dot(step, slope) - sample_depth) / depth_scale;
+        let weight = smoothstep(0.012, 0.055 + 0.18 * ground_step, gap);
+        path += gap * weight;
+        blockers += weight;
     }
-    let blocker = shadow_blocker(p.xy, depth, side)
-        + shadow_blocker(p.xy + axis * radius * 2.0, depth, side)
-        + shadow_blocker(p.xy - perp * radius * 2.0, depth, side);
-    if blocker.y < 0.5 {
-        return vec2<f32>(contact, center);
+
+    let thickness = 0.25 * path;
+    if (center >= 0.999 && blockers <= 0.001) || (center <= 0.001 && blockers >= 3.999) {
+        return vec3<f32>(center, center, thickness);
     }
-    let view_depth = vec3<f32>(frame.shadow_view_proj[0].z, frame.shadow_view_proj[1].z, frame.shadow_view_proj[2].z);
-    let depth_per_block = max(abs(dot(view_depth, frame.light_direction)), 1e-5);
-    let gap = max(0.0, depth - blocker.x / blocker.y) / depth_per_block;
-    let grazing = mix(1.25, 0.9, abs(dot(normal, frame.light_direction)));
-    let penumbra = clamp(gap * 0.0105 * grazing / max(0.018, frame.shadow_center_texel), 0.0, 5.7);
-    if penumbra < 0.65 {
-        return vec2<f32>(contact, center);
+
+    // The projected lookup can already be near the crown. Include the
+    // receiver-to-slice distance when computing Eclipse's PCSS radius.
+    let gap = path / max(blockers, 1.0) + max(0.0, receiver.w);
+    let width = clamp(0.68 + 0.006 * gap / ground_step, 0.68, search);
+    // Fixed disk offsets give a still image without a TAA resolve. The first
+    // four taps are enough for the narrowest contact patch.
+    let disk = array<vec2<f32>, 8>(
+        vec2<f32>(0.462, 0.241), vec2<f32>(-0.241, 0.462),
+        vec2<f32>(-0.462, -0.241), vec2<f32>(0.241, -0.462),
+        vec2<f32>(0.936, -0.298), vec2<f32>(0.298, 0.936),
+        vec2<f32>(-0.936, 0.298), vec2<f32>(-0.298, -0.936));
+    let outer = smoothstep(0.88, 1.54, width);
+    var visibility = center;
+    let taps = select(4u, 8u, outer > 0.001);
+    for (var i = 0u; i < taps; i += 1u) {
+        let step = disk[i] * width;
+        let sample = textureSampleCompareLevel(shadow_map, shadow_sampler, p.xy + step / side, p.z + dot(step, slope));
+        visibility += sample * select(1.0, outer, i >= 4u);
     }
-    let outer = (1.15 + penumbra) / side;
-    let u = vec2<f32>(0.31, 0.95) * outer;
-    let v = vec2<f32>(-0.95, 0.31) * outer;
-    let f = textureSampleCompareLevel(shadow_map, shadow_sampler, p.xy + u, depth);
-    let g = textureSampleCompareLevel(shadow_map, shadow_sampler, p.xy - u, depth);
-    let h = textureSampleCompareLevel(shadow_map, shadow_sampler, p.xy + v, depth);
-    let j = textureSampleCompareLevel(shadow_map, shadow_sampler, p.xy - v, depth);
-    return vec2<f32>(mix(contact, (f + g + h + j) * 0.25, smoothstep(0.5, 4.5, penumbra) * 0.74), center);
+    visibility /= 5.0 + 4.0 * outer;
+    // A top-down shadow map aligns the holes of stacked cutouts. Outside
+    // a single block the tilted light crosses different texels at each
+    // level. Combine their transmittances instead of reusing one hole.
+    let crossed = receiver.w * length(cross(frame.light_direction, source));
+    let layers = smoothstep(0.35, 1.45, crossed) * saturate(0.5 * blockers + (1.0 - center));
+    let through = visibility * mix(1.0, visibility * visibility, layers);
+    return vec3<f32>(through, center, thickness);
 }
 
-fn shadow_light(position: vec3<f32>, normal: vec3<f32>, sky_light: f32, through_translucent: bool) -> ShadowLight {
-    // Beyond the shadow map, the sky light still distinguishes caves from open terrain.
+fn eclipse_shadow_light(position: vec3<f32>, normal: vec3<f32>, sky_light: f32,
+                        through_translucent: bool, direction: vec3<f32>) -> ShadowLight {
     let fallback = smoothstep(0.55, 0.94, sky_light);
+    let outside = ShadowLight(fallback, vec3<f32>(1.0), 1.5 * (1.0 - fallback), vec2<f32>(0.0));
     if frame.has_shadow == 0u {
-        return ShadowLight(fallback, vec3<f32>(1.0));
+        return outside;
     }
-    let flatness = abs(dot(normal, frame.light_direction));
-    let offset = max(0.018, mix(0.84, 0.39, flatness) * frame.shadow_center_texel);
-    let p = shadow_position(position + normal * offset);
+    let facing = dot(normal, frame.light_direction);
+    let toward_light = select(-normal, normal, facing >= 0.0);
+    let offset = max(0.010, mix(1.62, 0.39, abs(facing)) * frame.shadow_center_texel);
+    let origin = position + toward_light * offset;
+    let depth_axis = vec3<f32>(frame.shadow_view_proj[0].z, frame.shadow_view_proj[1].z, frame.shadow_view_proj[2].z);
+    let scale = max(abs(dot(depth_axis, frame.light_direction)), 1e-5);
+    let bias = mix(0.054, 0.013, abs(facing)) * scale;
+    let receiver = shadow_receiver(origin, bias, direction);
+    let p = receiver.xyz;
     let edge = max(abs(p.x - 0.5), abs(p.y - 0.5));
     if edge >= 0.49 || p.z <= 0.0 || p.z >= 1.0 {
-        return ShadowLight(fallback, vec3<f32>(1.0));
+        return outside;
     }
-    let side = max(frame.shadow_resolution, 1.0);
-    let depth = p.z - mix(0.00028, 0.00012, flatness);
-    let filtered = sun_shadow_filter(p, depth, normal, side);
+    let filtered = sun_shadow_filter(receiver, normal, scale, direction);
     let fade = smoothstep(0.42, 0.49, edge);
     let visibility = mix(filtered.x, fallback, fade);
     var transmission = vec3<f32>(1.0);
-    if through_translucent && (color_shadows || water_caustics) && filtered.y > 0.09 {
-        let clear = textureSampleCompareLevel(shadow_map_translucent, shadow_sampler, p.xy, depth - 0.00005);
-        let occlusion = saturate((filtered.y - clear) / filtered.y) * (1.0 - fade);
+    var water = vec2<f32>(0.0);
+    if through_translucent && filtered.y > 0.09 {
+        // Measure absorption from the actual receiver, even when light was
+        // tested from an elevated point under an overhanging canopy.
+        let base = shadow_position(origin);
+        let depth = base.z - bias;
+        let clear = textureSampleCompareLevel(shadow_map_translucent, shadow_sampler, base.xy, depth);
+        var opaque = filtered.y;
+        if receiver.w > 0.0 && clear < 0.995 {
+            opaque = textureSampleCompareLevel(shadow_map, shadow_sampler, base.xy, depth);
+        }
+        let occlusion = saturate((opaque - clear) / max(0.001, opaque)) * (1.0 - fade);
         if occlusion > 0.005 {
-            let size = vec2<i32>(textureDimensions(shadow_color));
-            let cell = clamp(vec2<i32>(p.xy * vec2<f32>(size)), vec2<i32>(0), size - 1);
+            let cell = shadow_texel(base.xy, frame.shadow_resolution);
             let filter_color = textureLoad(shadow_color, cell, 0);
             if filter_color.a >= 0.995 {
-                let bright = select(0.0, 0.44 * caustic_pattern(position + frame.camera_position), water_caustics);
-                // Optical distance is the difference between the water's surface and the receiver.
-                let water_depth = textureLoad(shadow_map_translucent, shadow_texel(p.xy, side), 0);
-                let view_depth = vec3<f32>(frame.shadow_view_proj[0].z, frame.shadow_view_proj[1].z, frame.shadow_view_proj[2].z);
-                let water_path = max(0.0, p.z - water_depth) / max(1e-5, abs(dot(view_depth, frame.light_direction)));
-                let absorb = exp(-vec3<f32>(0.33, 0.10, 0.044) * (water_path + 0.73));
-                let focus = bright * exp(-water_path * 0.14);
-                transmission = mix(vec3<f32>(1.0), absorb * (1.0 + focus), occlusion);
+                let water_depth = textureLoad(shadow_map_translucent, cell, 0);
+                let water_path = max(0.0, base.z - water_depth) / scale;
+                water = vec2<f32>(water_path * abs(frame.light_direction.y), occlusion);
             } else if color_shadows {
-                let tint = mix(vec3<f32>(1.0), max(filter_color.rgb, vec3<f32>(0.06)), saturate(filter_color.a * 1.37));
+                // Horizon supplies linear glass colour. Eclipse squares its
+                // gamma texel before normalising, then applies its alpha curve.
+                let inverse_alpha = 1.0 - filter_color.a;
+                let x = 1.0 - inverse_alpha * inverse_alpha;
+                let tint = unit(filter_color.rgb + 0.0001) * (1.0 - x * x * x * x * x);
                 transmission = mix(vec3<f32>(1.0), tint, occlusion);
             }
         }
     }
-    return ShadowLight(visibility, transmission);
+    let path = filtered.z + receiver.w * (1.0 - filtered.x);
+    return ShadowLight(visibility, transmission, mix(path, outside.thickness, fade), water);
 }
 
 fn eclipse_colored_lamp(position: vec3<f32>, block_level: f32) -> vec3<f32> {
-    if block_level <= 0.005 {
+    if block_level <= 0.0 {
         return vec3<f32>(0.0);
     }
-    // Bliss/Eclipse lightmap response: a soft falloff and a hotter core near the emitter.
-    let curve = 1.0 - sqrt(1.0 - saturate(block_level));
+    // The non-LPV lightmap curve from Eclipse's diffuse_lighting.glsl.
+    let curve = 1.0 - sqrt(1.0 - block_level);
     let core = saturate((block_level - 0.7) * (10.0 / 3.0));
-    let power = mix(0.89 * curve * curve, 1.31, core * core * core * core);
+    let power = mix(curve * curve, 2.5, core * core * core);
     let colored = block_light_color(position);
-    let bulb = mix(vec3<f32>(1.0, 0.45, 0.17), colored.rgb, colored.a * 0.93);
-    return bulb * power;
+    if frame.dimension == -1 {
+        // In the LPV, weak sources such as soul fire provide broad, coloured
+        // bounce. Preserve the engine's occlusion and keep the colour of the
+        // nearest emitter even when only one grid cell reaches the receiver.
+        let weight = 1.0 - colored.a;
+        let tint = mix(vec3<f32>(1.0, 0.5, 0.25), colored.rgb, 1.0 - weight * weight * weight);
+        let cool = smoothstep(0.10, 0.73, colored.b - colored.r) * smoothstep(0.01, 0.35, colored.a);
+        let spread = (1.0 - smoothstep(0.54, 0.84, block_level)) * cool;
+        return tint * (power * (1.0 + 1.6 * spread));
+    }
+    return mix(vec3<f32>(1.0, 0.5, 0.25), colored.rgb, colored.a) * power;
 }
 
-fn eclipse_ground_sun(position: vec3<f32>, skylight: f32, orbit: EclipseOrbit) -> vec3<f32> {
-    let elevation = frame.sun_direction.y;
-    if frame.dimension != 0 || skylight < 0.16 || elevation <= 0.0 {
+fn eclipse_diffuse(cosine: f32) -> f32 {
+    // Match the terminator used by the deferred pass, including its dead band.
+    return saturate((cosine * 255.0 - 15.0) / 240.0);
+}
+
+fn eclipse_albedo(encoded: vec3<f32>) -> vec3<f32> {
+    // Eclipse's cubic sRGB decode. Horizon has already removed gamma 2.2.
+    let c = pow(max(encoded, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
+}
+
+fn eclipse_ground_source(position: vec3<f32>, skylight: f32, orbit: EclipseOrbit, direction: vec3<f32>) -> vec3<f32> {
+    let sun = eclipse_sun_direction();
+    if frame.dimension != 0 || skylight < 0.07 || direction.y <= 0.0 {
         return vec3<f32>(0.0);
     }
-    let sun_above = saturate(elevation / 0.075);
-    // The low Sun sends less diffuse energy onto the shore. The concentrated
-    // sky and water reflections have their own radiance and phase response.
-    let daylight_energy = mix(0.76, 1.64, smoothstep(0.18, 0.59, elevation));
-    let beam_strength = sun_above * sun_above * solar_visibility(orbit) * daylight_energy * (1.0 - 0.17 * frame.thunder);
-    if beam_strength < 0.001 {
+    // begin.csh sums the two spectra. composite1.vsh chooses one light
+    // direction for both diffuse and specular shading, including the
+    // terrain shadow, cloud attenuation and submerged light path.
+    let above = saturate(sun.y / 0.04);
+    let sunlight = textureLoad(lightning_state, vec2<i32>(2, 0), 0).rgb * (above * above);
+    let moonlight = CLOUD_MOON_TINT * (0.009375 * eclipse_moon_phase(orbit)
+        * smoothstep(-0.08, 0.03, orbit.moon.y));
+    let beam = (sunlight + moonlight) * solar_visibility(orbit);
+    if dot(beam, LUMA) < 0.00001 {
         return vec3<f32>(0.0);
     }
-    let cloud_shadow = cloud_sun_transmission(position + frame.camera_position, frame.sun_direction);
-    return eclipse_solar_transmission(elevation) * (beam_strength * cloud_shadow);
+    return beam * cloud_sun_transmission(position + frame.camera_position, direction);
+}
+
+fn eclipse_end_visibility(position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>) -> f32 {
+    // Convert the directional map to an island height field when its light
+    // looks down. The perspective ray then crosses consecutive block columns
+    // towards the vortex. Stepping exactly at cell boundaries keeps the long
+    // diagonal shadows of the towers continuous, even for a grazing corner.
+    if frame.has_shadow == 0u || frame.light_direction.y < 0.79 || normal.y < 0.55 {
+        return 1.0;
+    }
+    let origin = position + normal * max(0.045, frame.shadow_center_texel);
+    let start = (frame.shadow_view_proj * vec4<f32>(origin, 1.0)).xyz;
+    let axis = (frame.shadow_view_proj * vec4<f32>(direction, 0.0)).xyz;
+    let steps = select(15u, 26u, shadow_detail > 0u);
+    let limit = min(58.0, max(0.0, END_LIGHT.y - frame.camera_position.y - position.y));
+    let sweep = direction.xz - frame.light_direction.xz * direction.y / frame.light_direction.y;
+    let fraction = fract(origin.xz + frame.camera_position.xz);
+    let velocity = select(vec2<f32>(-1.0), vec2<f32>(1.0), sweep >= vec2<f32>(0.0));
+    let delta = 1.0 / max(abs(sweep), vec2<f32>(1e-6));
+    var next = select(fraction, 1.0 - fraction, sweep >= vec2<f32>(0.0)) * delta;
+    var cell = 0.5 - fraction;
+    var enter = 0.0;
+    var shadow = 0.0;
+    for (var i = 0u; i < steps; i++) {
+        let leave = min(limit, min(next.x, next.y));
+        var xy = start.xy + axis.xy * (0.5 * (enter + leave));
+        if frame.light_direction.y > 0.9999 {
+            xy = start.xy + frame.shadow_view_proj[0].xy * cell.x + frame.shadow_view_proj[2].xy * cell.y;
+        }
+        let uv = shadow_distort(xy) * vec2<f32>(0.5, -0.5) + 0.5;
+        let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+        let z = start.z + axis.z * enter;
+        if edge >= 0.495 || z <= 0.0 {
+            break;
+        }
+        let lit = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, z);
+        let coverage = saturate((leave - enter) * 8.0);
+        shadow = max(shadow, (1.0 - lit) * coverage * (1.0 - smoothstep(0.42, 0.495, edge)));
+        if shadow >= 0.998 || leave >= limit {
+            break;
+        }
+        enter = leave;
+        if next.x < next.y {
+            next.x += delta.x;
+            cell.x += velocity.x;
+        } else {
+            next.y += delta.y;
+            cell.y += velocity.y;
+        }
+    }
+    return 1.0 - shadow * smoothstep(0.79, 0.96, frame.light_direction.y);
 }
 
 fn eclipse_end_key(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     let to_light = END_LIGHT - (position + frame.camera_position);
-    let distance = length(to_light);
-    let direction = to_light / max(distance, 0.001);
-    // The original End light hangs at y=190 and has a 77-degree perspective cone.
-    let spot = smoothstep(0.7826, 0.927, direction.y);
-    let attenuation = 1.0 / (1.0 + dot(to_light, to_light) / 14400.0);
-    return vec3<f32>(1.69, 0.84, 2.46) * saturate(dot(normal, direction)) * spot * attenuation;
+    let direction = unit(to_light);
+    // Perspective shadow projection about (0,190,0), FOV 77 degrees.
+    let radial = length(to_light.xz) * 0.62859 / max(to_light.y, 0.001);
+    let spot = (1.0 - smoothstep(0.25, 0.5, radial)) * smoothstep(0.0, 2.0, to_light.y);
+    let diffuse = eclipse_diffuse(dot(normal, direction)) * spot;
+    if diffuse <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    return vec3<f32>(0.5, 0.4, 1.0) * diffuse * eclipse_end_visibility(position, normal, direction);
 }
 
-fn eclipse_world_shadow(position: vec3<f32>, geometric: vec3<f32>, normal: vec3<f32>,
-                        skylight: f32, subsurface: f32, orbit: EclipseOrbit) -> ShadowLight {
-    let above_horizon = frame.sun_direction.y > 0.0;
-    let sun_applies = above_horizon && (subsurface > 0.0 || dot(normal, frame.sun_direction) > 0.0);
-    let moon_applies = !above_horizon && orbit.moon.y > 0.0 && dot(normal, orbit.moon) > 0.0
-        && dot(frame.light_direction, orbit.moon) > 0.91;
-    if frame.dimension == 0 && skylight > 0.17 && (sun_applies || moon_applies) {
-        return shadow_light(position, geometric, skylight, sun_applies);
+fn eclipse_world_shadow(position: vec3<f32>, geometric: vec3<f32>, skylight: f32, direction: vec3<f32>,
+                        light: vec3<f32>, immersion: f32) -> ShadowLight {
+    // A fully eclipsed or cloud-covered source needs no blocker search.
+    if dot(light, LUMA) < 0.00001 {
+        return ShadowLight(1.0, vec3<f32>(1.0), 0.0, vec2<f32>(0.0));
     }
-    return ShadowLight(1.0, vec3<f32>(1.0));
+    var shadow = eclipse_shadow_light(position, geometric, skylight, true, direction);
+    // The native shadow map and the tilted celestial path have different
+    // elevations. Convert via the water column height. At a shoreline the
+    // ray can miss the water plane. Use the same entry as the water volume.
+    let fallback = saturate(immersion * 4.0) * (1.0 - shadow.water.y);
+    let coverage = shadow.water.y + fallback;
+    if coverage > 0.005 {
+        let vertical = (shadow.water.x * shadow.water.y + immersion * fallback) / coverage;
+        let optical = vertical / max(0.035, direction.y);
+        var focus = 1.0;
+        if water_caustics && vertical > 0.001 && optical < 90.0 {
+            let caustic = water_caustic_focus(position + frame.camera_position, direction, vertical);
+            focus = mix(1.0, caustic, select(saturate(vertical), 1.0, frame.eye_in == 1u));
+        }
+        let through = exp(-WATER_ABSORPTION * optical) * focus;
+        shadow.transmission *= mix(vec3<f32>(1.0), through, coverage);
+    }
+    return shadow;
 }
 
 fn eclipse_skylight_curve(sky_light: f32) -> f32 {
@@ -156,71 +375,132 @@ fn eclipse_skylight_curve(sky_light: f32) -> f32 {
     return (square + 2.0 * eighth * fourth * square * sky_light) / 3.0;
 }
 
+// Radiance and the components the post pass can occlude independently.
+// Keep them in lighting space until the material has added its emission.
+struct SceneLight {
+    color: vec3<f32>,
+    direct: f32,
+    sky: f32,
+    // Total and sky-only subsurface radiance, before multiplication by albedo.
+    scatter: vec2<f32>,
+}
+
+fn eclipse_end_lighting(position: vec3<f32>, normal: vec3<f32>, sky_light: f32, lamp: vec3<f32>) -> SceneLight {
+    let world = position + frame.camera_position;
+    let facing = 0.7 * (1.0 + dot(normal, unit(position)));
+    let floor_light = vec3<f32>(0.0032 + 0.02 * frame.night_vision) * (0.3 + facing);
+    let ambient = vec3<f32>(0.30, 0.35, 1.0) * (0.05 * sky_light * sky_light);
+    let key = eclipse_end_key(position, normal);
+    // Match the light in the volumetric pass, including the flashes over
+    // the outer islands. The same seed anchors each flash to its 200 m cell.
+    let vortex = saturate(300.0 - length(world));
+    var source = vec3<f32>(0.0, 200.0, 0.0);
+    var tint = vec3<f32>(0.50, 0.40, 1.0);
+    if vortex < 1.0 {
+        let state = textureLoad(lightning_state, vec2<i32>(0), 0);
+        let seed = state.b * 717.0;
+        let cell = (floor(frame.camera_position / 200.0) + 0.5) * 200.0;
+        let offset = vec3<f32>(hash21(vec2<f32>(seed, 1.0)), hash21(vec2<f32>(seed, 23.0)),
+            hash21(vec2<f32>(seed, 131.0))) * 5.0 - 2.5;
+        source = mix(cell + offset, source, vortex);
+        tint = mix(vec3<f32>(0.75, 0.5, 1.0) * state.r, tint, vortex);
+    }
+    // With END_ISLAND_LIGHT enabled composite1 replaces the direct vortex
+    // term with the projected key. Only the multiply scattered term remains.
+    let phase = 100.0 * exp(-length(source - world) / 25.0);
+    let square = sky_light * sky_light;
+    let tint_power = tint * (square * square * square * square * phase * phase * 0.001);
+    let glow = tint_power * (1.0 - exp(vec3<f32>(-0.006, -0.02, -0.02) * phase));
+    let light = floor_light + ambient * (0.3 + facing) + glow + key + lamp;
+    return SceneLight(light, dot(key, LUMA), dot(ambient, LUMA) * facing, vec2<f32>(0.0));
+}
+
+fn eclipse_nether_lighting(normal: vec3<f32>, lamp: vec3<f32>) -> SceneLight {
+    let up = textureLoad(lightning_state, vec2<i32>(1, 0), 0).rgb;
+    if normal.y > 0.999 {
+        return SceneLight(up + lamp, 0.0, 0.0, vec2<f32>(0.0));
+    }
+    var irradiance = textureLoad(lightning_state, vec2<i32>(2, 0), 0).rgb;
+    if normal.y > 0.0 {
+        irradiance = mix(irradiance, up, normal.y);
+    } else if normal.y < 0.0 {
+        let down = textureLoad(lightning_state, vec2<i32>(3, 0), 0).rgb;
+        irradiance = mix(irradiance, down, -normal.y);
+    }
+    let directional = max(0.0, dot(irradiance - up, LUMA));
+    return SceneLight(irradiance + lamp, 0.0, directional, vec2<f32>(0.0));
+}
+
+fn eclipse_sss_sun(thickness: f32, density: f32, alignment: f32, visibility: f32, absorb: vec3<f32>) -> vec3<f32> {
+    // Convert native world-space blocker distance to the path length used
+    // by Eclipse's 1000x shadow depth channel. A dense stack absorbs more.
+    let path = saturate(0.67 * thickness / max(0.001, 1.5 * density));
+    let transmitted = (1.0 - path) * exp(-7.0 * path);
+    let contact = 0.70 * exp(-1.75 * (1.0 - visibility));
+    let depth = transmitted * mix(contact, 1.0, transmitted * 0.5);
+    let angle = 1.0 - saturate(alignment);
+    let phase = exp2(-25.0 * sqrt(angle)) + 0.5 * exp(-10.0 * angle);
+    return depth * mix(absorb, vec3<f32>(1.0), depth) * (1.0 + phase * 20.0);
+}
+
+fn eclipse_surface_probe() -> vec4<f32> {
+    if frame.dimension == 0 {
+        return textureLoad(lightning_state, vec2<i32>(5, 0), 0);
+    }
+    return vec4<f32>(0.0);
+}
+
 fn scene_light(position: vec3<f32>, normal: vec3<f32>, light_levels: vec2<f32>, plant: bool,
-               lightmap: vec3<f32>, dynamic_light: vec3<f32>, subsurface: f32,
-               orbit: EclipseOrbit, shadow: ShadowLight, ground_sun: vec3<f32>) -> vec3<f32> {
-    let lamp = eclipse_colored_lamp(position, light_levels.x);
+               lightmap: vec3<f32>, dynamic_light: vec3<f32>, subsurface: f32, albedo: vec3<f32>,
+               direction: vec3<f32>, shadow: ShadowLight, ground_source: vec3<f32>, sky_source: vec3<f32>) -> SceneLight {
+    let levels = clamp((light_levels - 0.05) * 1.06, vec2<f32>(0.0), vec2<f32>(1.0));
+    let lamp = eclipse_colored_lamp(position, levels.x) + dynamic_light;
     if frame.dimension == 1 {
-        let ambient = vec3<f32>(0.098, 0.065, 0.163) * (0.70 + 0.30 * saturate(normal.y * 0.5 + 0.5));
-        return ambient + eclipse_end_key(position, normal) + lamp + dynamic_light;
+        return eclipse_end_lighting(position, normal, levels.y, lamp);
     }
     if frame.dimension == -1 {
-        let below = 0.62 - 0.38 * normal.y;
-        let red_bounce = vec3<f32>(0.25, 0.065, 0.027) * below;
-        let floor_light = 0.53 + 0.47 * saturate((position.y + frame.camera_position.y - 31.0) / 74.0);
-        return lightmap * vec3<f32>(0.68, 0.43, 0.34) + red_bounce * floor_light + lamp * 0.63 + dynamic_light;
+        return eclipse_nether_lighting(normal, lamp);
     }
     if frame.dimension != 0 {
-        return lightmap + lamp * 0.18 + dynamic_light;
+        return SceneLight(lightmap + lamp * 0.18, 0.0, 0.0, vec2<f32>(0.0));
     }
 
-    let sky_light = saturate(light_levels.y);
-    let sun_dir = frame.sun_direction;
-    let ndl = dot(normal, sun_dir);
-    let twilight = exp(-abs(sun_dir.y) * 7.8);
-    let sunlit = daylight();
-    let weather = saturate(frame.rain * 0.82 + frame.thunder * 0.50);
-    let daylight_ambient = sunlit * mix(1.0, 0.13, orbit.dimming);
-    let hemi = saturate(normal.y * 0.5 + 0.5);
-    // Eclipse projects the ambient hemisphere onto the material normal. In full
-    // skylight a wall sees about 36% of the dome received by an upward face.
+    let sky_light = levels.y;
+    let ray = unit(position);
+    let sky_color = sky_source * eclipse_skylight_curve(sky_light);
     let dome_normal = normal.y / max(0.001, dot(abs(normal), vec3<f32>(1.0)));
     let facing_sky = select(saturate(dome_normal * 0.70 + 0.30), 1.0, plant);
     let sky_dome = mix(1.0 - 0.92 * sky_light, 1.0, facing_sky);
-    let morning = smoothstep(0.10, 0.67, sun_dir.y);
-    let clear_sky = mix(vec3<f32>(0.122, 0.173, 0.255), vec3<f32>(0.225, 0.316, 0.443), morning);
-    let storm_sky = vec3<f32>(0.145, 0.172, 0.206);
-    let horizon_lobe = 0.13 + 0.87 * saturate(dot(normal, unit(vec3<f32>(sun_dir.x, 0.0, sun_dir.z))));
-    let twilight_fill = vec3<f32>(0.119, 0.053, 0.030) * twilight * horizon_lobe * (1.0 - weather) * (1.0 - orbit.dimming);
-    let min_night = vec3<f32>(0.017, 0.027, 0.055) * (0.56 + 0.44 * hemi);
-    let sky_fill = (mix(clear_sky, storm_sky, weather) * daylight_ambient + twilight_fill) * sky_dome;
-    let ambient = (min_night + sky_fill) * eclipse_skylight_curve(sky_light);
+    let ambient = sky_color * sky_dome;
+    let sky_response = dot(sky_color, LUMA) * 0.92 * sky_light * max(0.0, facing_sky - 0.30);
 
-    let sun_visibility = shadow.strength;
-    var scattered = vec3<f32>(0.0);
-    if subsurface > 0.0 && ground_sun.r > 0.001 {
-        let back = saturate(0.47 - 0.63 * ndl);
-        let toward_camera = saturate(dot(unit(position), sun_dir) * 0.5 + 0.5);
-        scattered = vec3<f32>(1.0, 0.82, 0.47) * subsurface * back * back * (0.18 + 0.82 * toward_camera)
-            * mix(sun_visibility, saturate(sun_visibility + 0.30 * sky_light), 0.60);
+    let source_visibility = eclipse_diffuse(dot(normal, direction)) * shadow.strength;
+    var sun_sss = vec3<f32>(0.0);
+    var sky_sss = vec3<f32>(0.0);
+    if subsurface > 0.009 && sky_light > 0.0 {
+        let pigment = max(vec3<f32>(0.0), vec3<f32>(dot(albedo, LUMA)) - albedo * vec3<f32>(1.0, 1.1, 1.2));
+        let absorb = exp(-20.0 * pigment);
+        let sky_depth = 1.0 - pow(1.0 - pow(0.5 * sky_light * sky_light, 3.5), 5.0);
+        sky_sss = sky_source * mix(absorb, vec3<f32>(1.0), sky_depth) * (sky_depth * subsurface * sky_light);
+        if ground_source.r > 0.001 {
+            sun_sss = eclipse_sss_sun(shadow.thickness, subsurface, dot(ray, direction), shadow.strength, absorb);
+        }
     }
-    let diffuse = shadow.transmission * sun_visibility * saturate(ndl);
-    let beam = ground_sun * (diffuse + scattered);
-    let moon_altitude = smoothstep(0.0, 0.36, orbit.moon.y);
-    let phase_light = 0.5 - 0.5 * dot(frame.sun_direction, orbit.moon);
-    let moon_fill = vec3<f32>(0.075, 0.129, 0.26) * moon_altitude * phase_light * (1.0 - sunlit) * (1.0 - weather * 0.75);
-    // Horizon's map follows its own moon. Ease in that map only when the two lunar directions agree.
-    let moon_agreement = smoothstep(0.91, 0.998, dot(frame.light_direction, orbit.moon));
-    let moon_diffuse = mix(1.0, shadow.strength, moon_agreement) * saturate(dot(normal, orbit.moon));
-    let cave = vec3<f32>(0.0069, 0.0078, 0.011) + vec3<f32>(0.016 * frame.brightness);
-    let vision = vec3<f32>(frame.night_vision * 0.46);
+
+    let sky_access = saturate(frame.eye_light_smooth.y + sky_light);
+    let access = sky_access * sky_access * smoothstep(0.032, 0.27, sky_light);
+    let source = ground_source * shadow.transmission * access;
+    let direct = source * source_visibility;
+    let scatter = sun_sss * source * (1.0 - source_visibility) + sky_sss;
+
+    let minimum = (mix(0.002, 0.0032, sky_light) + 0.02 * frame.night_vision)
+        * (1.0 + 0.7 * dot(normal, ray));
     var flash = vec3<f32>(0.0);
-    if light_levels.y > 0.12 && textureLoad(lightning_state, vec2<i32>(0), 0).a > 0.5 {
-        flash = vec3<f32>(0.99, 1.12, 1.45) * (0.36 + 0.64 * hemi);
+    if sky_light > 0.12 && textureLoad(lightning_state, vec2<i32>(0), 0).a > 0.5 {
+        flash = vec3<f32>(1.0, 2.25, 3.3) * (0.68 + 0.32 * normal.y) * sky_light * sky_light;
     }
-    let directional = beam + moon_fill * (0.14 + moon_diffuse) + flash;
-    let direct_access = smoothstep(0.12, 0.82, sky_light);
-    return cave + ambient + directional * direct_access + lamp + dynamic_light * 0.82 + vision;
+    let light = minimum + ambient + scatter + direct + lamp + flash;
+    return SceneLight(light, dot(direct, LUMA), sky_response, vec2<f32>(dot(scatter, LUMA), dot(sky_sss, LUMA)));
 }
 
 fn scene_fog(color: vec3<f32>, position: vec3<f32>, orbit: EclipseOrbit) -> vec3<f32> {
@@ -244,21 +524,26 @@ fn scene_fog(color: vec3<f32>, position: vec3<f32>, orbit: EclipseOrbit) -> vec3
         return mix(color, end_air(ray), max(distant, engine));
     }
     if frame.dimension == -1 {
-        return mix(color, frame.fog_color, engine);
+        // Biome haze, smoke and plumes are integrated in nether_volume.
+        // The far edge meets the unlit backdrop before that integration.
+        let range = max(length(position.xz), abs(position.y));
+        let border = smoothstep(frame.fog_render.x, max(frame.fog_render.x + 0.01, frame.fog_render.y), range);
+        return color * (1.0 - border);
     }
-    let twilight = exp(-abs(frame.sun_direction.y) * 9.0);
-    let layer = exp(-max(min(world_y, frame.camera_position.y) - 61.0, 0.0) * 0.022);
-    let uphill = 1.0 / (1.0 + abs(position.y) * 0.009);
-    let outdoor = smoothstep(0.21, 0.72, frame.eye_light_smooth.y);
-    let inland = smoothstep(0.10, 0.91, frame.downfall);
-    let density = (0.00052 + twilight * 0.00116 + frame.rain * 0.0061 + frame.thunder * 0.0025)
-        * (0.34 + 0.66 * layer * uphill) * (0.8 + 0.30 * inland);
-    let cave_density = 0.00037 + 0.00045 * exp(-max(0.0, world_y + 10.0) * 0.034);
-    let haze = 1.0 - exp(-distance * mix(cave_density, density, outdoor));
-    let cave_warmth = vec3<f32>(0.020, 0.012, 0.008) * frame.eye_light_smooth.x;
-    let cave_air = vec3<f32>(0.0045, 0.0055, 0.0075) + cave_warmth;
-    let sky_air = overworld_air(ray, orbit);
-    // At the render-distance edge fog takes the sky color even in a dark interior.
-    let fog_color = mix(cave_air, sky_air, max(outdoor, engine));
-    return mix(color, fog_color, max(haze, engine));
+    // The volume pass integrates outdoor air, including rain. Avoid a
+    // second atmospheric veil on nearby foliage and shaded walls.
+    var result = color;
+    if frame.eye_light_smooth.y < 0.65 {
+        let cave = 1.0 - smoothstep(0.12, 0.65, frame.eye_light_smooth.y);
+        let density = 0.00037 + 0.00045 * exp(-max(0.0, world_y + 10.0) * 0.034);
+        let warmth = vec3<f32>(0.020, 0.012, 0.008) * frame.eye_light_smooth.x;
+        let air = vec3<f32>(0.0045, 0.0055, 0.0075) + warmth;
+        result = mix(result, air, 1.0 - exp(-distance * density * cave));
+    }
+    let range = max(length(position.xz), abs(position.y));
+    let border = smoothstep(frame.fog_render.x, max(frame.fog_render.x + 0.01, frame.fog_render.y), range);
+    if border > 0.0 {
+        result = mix(result, overworld_air(ray, orbit), border);
+    }
+    return result;
 }

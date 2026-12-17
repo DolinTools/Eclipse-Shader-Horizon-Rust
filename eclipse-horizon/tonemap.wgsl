@@ -113,21 +113,30 @@ fn map_curve(scene: vec3<f32>) -> vec3<f32> {
     }
 }
 
+// Iris applies the piecewise sRGB transfer after the film curve. Horizon
+// encodes the result of this stage with a fixed 1/2.2 power on SDR displays.
+// Compensate here so dim surfaces and the toe of AgX survive that last step.
+fn display_transfer(x: vec3<f32>) -> vec3<f32> {
+    let high = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(high, 12.92 * x, x < vec3<f32>(0.0031308));
+}
+
 fn tonemap(input: TonemapInput) -> vec3<f32> {
     let scene = white_balance(input.color * exposure);
-    var sdr = clamp(map_curve(scene), vec3<f32>(0.0), vec3<f32>(1.0));
+    var sdr = display_transfer(clamp(map_curve(scene), vec3<f32>(0.0), vec3<f32>(1.0)));
     if highlight_crosstalk != 0.0 {
         let value = dot(sdr, LUMA);
         sdr = clamp(sdr - (sdr - value) * (value * highlight_crosstalk), vec3<f32>(0.0), vec3<f32>(1.0));
     }
     let extra = max(frame.headroom - 1.0, 0.0) * (1.0 - exp(-max(dot(scene, LUMA) - 1.1, 0.0) * 0.14));
-    var output_color = sdr * (1.0 + extra);
+    var output_color = sdr;
     if lens_vignette > 0.0 {
         let radial = (input.uv - 0.5) * vec2<f32>(1.38, 1.10);
         output_color *= 1.0 - lens_vignette * 0.67 * smoothstep(0.06, 0.76, dot(radial, radial));
     }
     let scatter = hash21(floor(input.pixel) + vec2<f32>(f32(frame.frame_index % 127u) * 0.725, 5.1)) - 0.5;
-    let midtones = sqrt(saturate(dot(sdr, LUMA)));
-    let noise = scatter * (0.0022 * midtones + film_grain * 0.040 * midtones * (1.0 - 0.66 * midtones));
-    return max(vec3<f32>(0.0), output_color + noise);
+    let midtones = saturate(dot(sdr, LUMA));
+    let noise = scatter * (1.0 / 255.0 + film_grain * 0.035 * midtones * (1.0 - 0.66 * midtones));
+    let encoded = clamp(output_color + noise, vec3<f32>(0.0), vec3<f32>(1.0));
+    return pow(encoded, vec3<f32>(2.2)) * (1.0 + extra);
 }

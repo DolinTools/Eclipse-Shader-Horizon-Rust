@@ -90,6 +90,7 @@ fn dimension_volume(input: PostInput) -> vec4<f32> {
 
 fn post(input: PostInput) -> vec4<f32> {
     var color = textureSampleLevel(scene_color, linear_sampler, input.uv, 0.0).rgb;
+    color = water_resolve(input.uv, input.depth, color);
     let clear_air = frame.eye_in == 0u && frame.blindness < 0.8;
     let dimensional_air = clear_air && (frame.dimension == 1 || frame.dimension == -1);
     let depth_edge = fwidth(input.depth) > max(0.000006, input.depth * 0.09);
@@ -97,7 +98,7 @@ fn post(input: PostInput) -> vec4<f32> {
         let vision = 1.0 - max(frame.blindness, frame.darkness);
         if input.depth == 0.0 {
             let ray = unit(view_position(input.uv, 0.001) - view_position(input.uv, 0.5));
-            color = max(color, (end_air(ray) + stars_on_sphere(ray) * 0.36) * vision);
+            color = (end_air(ray) + vec3<f32>(5.0 * eclipse_stars(ray))) * vision;
         } else {
             let point = view_position(input.uv, input.depth);
             color = end_silhouette(color, input, end_air(unit(point)) * vision, length(point));
@@ -122,21 +123,6 @@ fn post(input: PostInput) -> vec4<f32> {
         shafts = fog.rgb;
         clarity = fog.a;
     }
-    if bloom_strength > 0.0 {
-        let bloom = textureSampleLevel(bloom_soft, linear_sampler, input.uv, 0.0).rgb;
-        color += bloom * (bloom_strength + 0.45 * (1.0 - clarity) * (1.0 + frame.rain));
-    }
-    color += shafts;
-    color = water_composite(input.uv, input.depth, color);
-    let eye = textureLoad(exposure_state, vec2<i32>(0), 0);
-    if eye_adaptation && eye.w > 0.0 {
-        color *= eye.x;
-    }
-    if purkinje_strength > 0.0 && eye.w > 0.0 {
-        let rod_light = dot(color, vec3<f32>(0.14, 0.64, 0.22));
-        let rod_color = vec3<f32>(0.66, 0.87, 1.28) * rod_light;
-        let dark = eye.y * (1.0 - smoothstep(0.045, 0.21, rod_light));
-        color = mix(color, rod_color, saturate(dark * purkinje_strength));
-    }
-    return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+    let volume = water_composite(input.uv, input.depth, color + shafts);
+    return vec4<f32>(clamp(volume, vec3<f32>(0.0), vec3<f32>(65000.0)), clarity);
 }

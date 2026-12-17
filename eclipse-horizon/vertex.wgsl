@@ -32,25 +32,28 @@ fn vertex(input: VertexInput) -> vec3<f32> {
     if input.material == 6u {
         return bend_tuft(input, input.position + frame.camera_position);
     }
-    if !wind_on || input.material < 1u || input.material > 4u || input.fluid != 0u {
+    let upright = input.material >= 2u && input.material <= 4u;
+    if !wind_on || (!upright && input.material != 1u && input.material != 9u) || input.fluid != 0u {
         return input.position;
     }
     let world = input.position + frame.camera_position;
-    let distance_fade = 1.0 - smoothstep(34.0, 96.0, length(input.position));
-    let time = frame.time;
-    let gust = 0.56 + 0.44 * sin(dot(world.xz, vec2<f32>(0.053, 0.072)) + time * 1.13);
+    let fade = 1.0 - smoothstep(48.0, 64.0, length(input.position));
+    if fade <= 0.0 {
+        return input.position;
+    }
+    // Eclipse all_solid.vsh: a broad travelling gust modulates each axis of
+    // the canopy independently. Use the same displacement in the shadow pass.
+    let magnitude = (0.72 + 0.5 * sin(frame.time + dot(world, vec3<f32>(0.005)))) * 0.065 * fade;
+    let phase = 150.796447372 * frame.time;
     if input.material == 1u {
-        // World-coordinate input keeps adjoining leaf faces attached to each other.
-        let leaf = dot(world, vec3<f32>(0.91, 0.78, -0.37)) + time * 2.0;
-        return input.position + vec3<f32>(sin(leaf), cos(leaf * 1.4), cos(leaf)) * gust * distance_fade * 0.034;
+        let motion = sin(phase * 1.5 * vec3<f32>(0.0063, 0.0224, 0.0015) - world);
+        return input.position + motion * vec3<f32>(1.0, 0.2, 1.0) * (magnitude * input.light.y);
     }
-    var tip = saturate(1.0 - input.uv.y);
-    if input.material == 3u {
-        tip *= 0.5;
-    } else if input.material == 4u {
-        tip = 0.5 + 0.5 * tip;
-    }
-    let stem = dot(world.xz, vec2<f32>(0.69, 0.83)) + time * 2.45;
-    let strength = tip * tip * (0.074 + 0.14 * gust + 0.072 * frame.rain) * distance_fade;
-    return input.position + vec3<f32>(sin(stem), -0.14 * gust, cos(stem * 1.17) * 0.56) * strength;
+    // The upper block of a tall plant moves as a whole. Its bottom and the
+    // lower block's tips share the same phase and the same displacement.
+    let tip = select(saturate(1.0 - input.uv.y), 1.0, input.material == 4u);
+    let flexible = select(tip, saturate(input.uv.y), input.material == 9u);
+    let motion = sin(phase * 4.0 * vec2<f32>(0.0063, 0.0015) - world.xz + world.y * 0.05) + 0.1;
+    let bend = motion * (magnitude * flexible * max(input.light.y, 0.5));
+    return input.position + vec3<f32>(bend.x, -length(bend), bend.y);
 }

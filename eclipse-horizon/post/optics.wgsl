@@ -82,9 +82,9 @@ fn filter_edges(uv: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
             filtered = optical_source(uv + across * smoothing);
         }
     }
+    let low = min(base, min(min(left, right), min(top, bottom)));
+    let high = max(base, max(max(left, right), max(top, bottom)));
     if sharpen_amount > 0.0 {
-        let low = min(base, min(min(left, right), min(top, bottom)));
-        let high = max(base, max(max(left, right), max(top, bottom)));
         let average = (left + right + top + bottom) * 0.25;
         // Local contrast also protects thin features the resolve is trying to smooth.
         let edge_gain = mix(0.44, 0.085, smoothstep(threshold * 0.65, threshold * 2.3, contrast));
@@ -98,7 +98,7 @@ fn focus_blur(uv: vec2<f32>, depth: f32, base: vec3<f32>) -> vec3<f32> {
     if aperture <= 0.0 {
         return base;
     }
-    let eye_state = textureLoad(exposure_state, vec2<i32>(0), 0);
+    let eye_state = textureLoad(bloom_soft, vec2<i32>(textureDimensions(bloom_soft)) - vec2<i32>(1, 2), 0);
     let focus = clamp(select(eye_state.z, focus_distance, focus_distance > 0.0), 0.52, 96.0);
     let plane = select(125.0, length(view_position(uv, max(depth, 0.00002))), depth > 0.0);
     let coc = clamp(abs(1.0 - focus / max(0.38, plane)) * aperture, 0.0, 3.0);
@@ -173,7 +173,7 @@ fn wet_lens_uv(uv: vec2<f32>, contact: f32) -> vec2<f32> {
     return uv + (0.5 - uv) * (0.14 * contact * mask);
 }
 
-override iris_fisheye: bool = false;
+override iris_fisheye: bool = true;
 
 fn post(input: PostInput) -> vec4<f32> {
     var uv = input.uv;
@@ -187,6 +187,14 @@ fn post(input: PostInput) -> vec4<f32> {
     }
     if wet_lens && frame.eye_in == 0u && frame.in_water > 0.035 && max(frame.blindness, frame.darkness) < 0.1 {
         uv = wet_lens_uv(uv, smoothstep(0.035, 0.98, frame.in_water));
+    }
+    if temporal_aa {
+        // composite6.fsh centres the temporal filter half a texel to the
+        // lower left. Apply it once at the lens read, with Y down in WGSL.
+        // History, depth and SSR stay in the renderer's own projection.
+        let texel = 1.0 / vec2<f32>(textureDimensions(lit_frame));
+        uv = clamp(uv + vec2<f32>(-0.5, 0.5) * texel,
+                   vec2<f32>(0.0, 1.5 * texel.y), vec2<f32>(1.0 - 1.5 * texel.x, 1.0));
     }
     if any(uv != input.uv) && (aperture > 0.0 || shutter_amount > 0.0) {
         depth = depth_at(uv);

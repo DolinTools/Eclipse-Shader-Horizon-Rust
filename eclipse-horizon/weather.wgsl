@@ -2,7 +2,7 @@ fn weather(input: WeatherInput) -> vec4<f32> {
     let orbit = eclipse_orbit(eclipse_mode);
     let ray = unit(input.position);
     let sun = daylight() * solar_visibility(orbit);
-    let facing = saturate(dot(ray, frame.sun_direction));
+    let facing = saturate(dot(ray, eclipse_sun_direction()));
     let scatter = 0.21 + 0.79 * facing * facing * facing;
     let sky = input.light.y * input.light.y;
     let lamp = vec3<f32>(0.65, 0.30, 0.11) * input.light.x * input.light.x * input.light.x;
